@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Airweb validation</title>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js" } }
+</script>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 860px; margin: 40px auto; padding: 0 20px; background: #0e1115; color: #e4e8ec; }
+  .wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 7px 14px 7px 0; border-bottom: 1px solid #2a323b; }
+  .bad { color: #ffb4a6; }
+</style>
+<h1>Airweb validation</h1>
+<p>Runs reference shapes through the solver on this graphics card and compares them with published values.
+  "Expected" is the band this solver should land in on this grid, not the measurement tolerance: a result outside it means something broke.</p>
+<p id="status" role="status">Starting…</p>
+<div class="wrap"><table>
+  <thead><tr><th>Case</th><th>Quantity</th><th>Result</th><th>Reference</th><th>Expected</th><th></th></tr></thead>
+  <tbody id="rows"></tbody>
+</table></div>
+<script type="module">
+import * as THREE from 'three'
+import { Sim, U } from './sim.js'
+import { voxelize } from './voxelize.js'
+import { flatten, samples } from './models.js'
+
+const GRID = [320, 160, 160], [NX, NY, NZ] = GRID
+const status = document.getElementById('status')
+const cube = () => flatten(new THREE.Mesh(new THREE.BoxGeometry()))
+// L: longest side in cells. pitch in degrees, nose up. area: reference area in cells, default frontal.
+const cases = [
+  { name: 'Sphere, Re 100', make: samples.sphere, L: 16, re: 100, balance: true, checks: [['drag', 1.09, 1.03, 1.17]] },
+  { name: 'Sphere, Re 1,000,000', make: samples.sphere, L: 44, re: 1e6, balance: true, checks: [['drag', '0.1 to 0.2', 0.06, 0.2]] },
+  { name: 'Cube, Re 100,000', make: cube, L: 32, re: 1e5, checks: [['drag', 1.05, 0.95, 1.4]] },
+  { name: 'Ahmed body 25°, Re 2.8 million', make: samples.ahmed, L: 100, re: 2.8e6, road: true, checks: [['drag', 0.29, 0.25, 0.7], ['lift', 0.35, 0.2, 0.5]] },
+  { name: 'Square wing at 8°', make: samples.wing, L: 80, re: 5e5, pitch: 8, area: 6400, checks: [['lift', '0.21 (theory)', 0.16, 0.25]] },
+]
+
+function row(cells, ok) {
+  const tr = document.getElementById('rows').insertRow()
+  for (const c of [...cells, ok ? 'Pass' : 'Outside']) tr.insertCell().textContent = c
+  if (!ok) tr.className = 'bad'
+}
+
+function placeModel({ make, L, pitch = 0, road }) {
+  const { positions, longest } = make()
+  const g = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  g.scale(L / longest, L / longest, L / longest).rotateZ(-pitch * Math.PI / 180).computeBoundingBox()
+  const { min, max } = g.boundingBox
+  g.translate(0.2 * NX - min.x, road ? -min.y : (NY - min.y - max.y) / 2, (NZ - min.z - max.z) / 2)
+  return voxelize(positions)
+}
+
+async function advance(device, sim, steps) {
+  const chunk = 20, total = [0, 0, 0]
+  for (let i = 0; i < steps; i += chunk) {
+    const encoder = device.createCommandEncoder()
+    sim.encode(encoder, chunk)
+    device.queue.submit([encoder.finish()])
+    ;(await sim.readForce()).forEach((v, a) => { total[a] += v * chunk / steps })
+  }
+  return total
+}
+
+// Largest sideways speed, as a share of the wind, in the air above the model. An unstable collision fills it with noise.
+function sideways(field) {
+  let most = 0
+  for (let z = 0; z < NZ; z++) for (let x = 0; x < NX; x++) {
+    const i = 4 * (x + NX * (NY - 8 + NY * z))
+    most = Math.max(most, Math.hypot(field[i + 1], field[i + 2]))
+  }
+  return most
+}
+
+// The published flow field as [vx, vy, vz, pressure coefficient] per cell.
+async function readField(device, sim) {
+  const size = NX * NY * NZ * 16, G = GPUBufferUsage
+  const out = device.createBuffer({ size, usage: G.STORAGE | G.COPY_SRC }), read = device.createBuffer({ size, usage: G.MAP_READ | G.COPY_DST })
+  const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: `
+    @group(0) @binding(0) var flow: texture_3d<f32>;
+    @group(0) @binding(1) var<storage, read_write> o: array<vec4f>;
+    @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) i: vec3u) {
+      o[i.x + ${NX} * (i.y + ${NY} * i.z)] = textureLoad(flow, i, 0);
+    }` }) } })
+  const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass()
+  pass.setPipeline(pipeline)
+  pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: sim.macro.createView() }, { binding: 1, resource: { buffer: out } }] }))
+  pass.dispatchWorkgroups(NX / 8, NY / 8, NZ)
+  pass.end()
+  encoder.copyBufferToBuffer(out, 0, read, 0, size)
+  device.queue.submit([encoder.finish()])
+  await read.mapAsync(GPUMapMode.READ)
+  const field = new Float32Array(read.getMappedRange()).slice()
+  out.destroy()
+  read.destroy()
+  return field
+}
+
+// Drag from the momentum the air loses across a box around the model: independent of how the solver sums wall forces.
+function momentumLoss(field, lo, hi) {
+  let sum = 0
+  for (let a = 0; a < 3; a++) {
+    const b = (a + 1) % 3, c = (a + 2) % 3, p = [0, 0, 0]
+    for (const [sign, face] of [[1, lo[a]], [-1, hi[a]]]) for (p[b] = lo[b]; p[b] < hi[b]; p[b]++) for (p[c] = lo[c]; p[c] < hi[c]; p[c]++) {
+      for (p[a] = face - 1; p[a] <= face; p[a]++) {
+        const i = 4 * (p[0] + NX * (p[1] + NY * p[2])), cp = field[i + 3]
+        sum += sign * 0.5 * ((1 + 1.5 * U * U * cp) * field[i + a] * field[i] + (a === 0 ? cp / 2 : 0))
+      }
+    }
+  }
+  return sum * U * U
+}
+
+try {
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
+  if (!adapter) throw new Error('WebGPU is not available in this browser.')
+  const { maxBufferSize, maxStorageBufferBindingSize } = adapter.limits
+  const device = await adapter.requestDevice({ requiredLimits: { maxBufferSize, maxStorageBufferBindingSize } })
+  let error
+  device.addEventListener('uncapturederror', e => { error ??= e.error })
+  const through = NX / U
+  let failures = 0
+  const check = (name, what, value, reference, lo, hi) => {
+    const ok = value >= lo && value <= hi
+    failures += !ok
+    row([name, what, value.toFixed(3), reference, `${lo} to ${hi}`], ok)
+  }
+
+  status.textContent = 'Running clean air at high Re…'
+  let sim = new Sim(device, GRID)
+  sim.setSolid(placeModel({ make: samples.sphere, L: 3 }))
+  sim.setViscosity(1e-7)
+  await advance(device, sim, 2 * through)
+  check('Clean air, high Re', 'sideways speed', sideways(await readField(device, sim)), 0, 0, 0.01)
+  sim.destroy()
+
+  for (const c of cases) {
+    status.textContent = `Running ${c.name}…`
+    const vox = placeModel(c)
+    sim = new Sim(device, GRID)
+    sim.setSolid(vox)
+    sim.setRoad(!!c.road)
+    sim.setViscosity(U * c.L / c.re)
+    await advance(device, sim, 2 * through)
+    const [x, y] = await advance(device, sim, 4 * through)
+    const q = 0.5 * U * U * (c.area ?? vox.area)
+    for (const [what, reference, lo, hi] of c.checks) check(c.name, `${what} coefficient`, (what === 'drag' ? x : y) / q, reference, lo, hi)
+    if (c.balance) { // steady cases only: one snapshot is enough
+      const drag = momentumLoss(await readField(device, sim), vox.lo.map(p => p - 8), vox.lo.map((p, a) => p + vox.size[a] + 8)) / q
+      check(c.name, 'drag, wall sum / momentum loss', x / q / drag, 1, 0.95, 1.05)
+    }
+    sim.destroy()
+  }
+  if (error) throw error
+  status.textContent = failures ? `Done. ${failures} outside the expected band.` : 'Done. Everything is within the expected band.'
+} catch (e) {
+  console.error(e)
+  status.className = 'bad'
+  status.textContent = `Stopped: ${e.message}`
+}
+</script>
+</html>
