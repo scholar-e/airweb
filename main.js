@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { Sim, U, BYTES_PER_CELL } from './sim.js'
+import { steady } from './average.js'
 import { Renderer } from './render.js'
 import { loadFile, samples } from './models.js'
 
@@ -179,7 +180,7 @@ function setAir() {
   const re = Math.max(num('speed'), 0.01) * Math.max(num('length'), 0.001) / AIR.viscosity
   sim.setViscosity(U * tested.cells / re)
   $('re').textContent = re.toExponential(1).replace('e+', 'e')
-  sums = { n: 0, x: 0, y: 0, start: sim.steps, from: sim.steps + 1.5 * sim.dims[0] / U }
+  sums = { n: 0, x: 0, y: 0, marks: [], start: sim.steps, from: sim.steps + 1.5 * sim.dims[0] / U }
 }
 
 function resetCamera() {
@@ -206,6 +207,7 @@ function report([x, y]) {
   $('area').textContent = `${area.toPrecision(3)} m²`
   $('rate').textContent = rate >= 1000 ? `${(rate / 1000).toFixed(1)} billion` : `${rate.toFixed(0)} million`
   const passes = (sim.steps - sums.from) / through, settling = (sim.steps - sums.start) / (sums.from - sums.start)
+  if (passes >= sums.marks.length + 1) sums.marks.push([cd, cl])
   if (paused || failed) return
   say(passes < 0 ? `Flow settling, ${Math.round(100 * settling)} %` : `Averaged over ${passes.toFixed(1)} tunnel lengths of air`)
 }
@@ -238,19 +240,26 @@ async function frame() {
     lastBudget = budget
     // Where even two steps would make the view stutter, the air waits until it has been turned.
     const most = 2 * Math.round(stepsPerFrame / 2)
-    const hold = paused || !tested || (viewTurning && most === 2 && lastMs > 2 * budget)
+    const resting = tested && $('rest').checked && steady(sums.marks)
+    const hold = paused || resting || !tested || (viewTurning && most === 2 && lastMs > 2 * budget)
+    // Resting, smoke drifts through the last solved air as fast as it does while playing.
+    const drift = resting && !paused ? tested.cells / PLAY_FRAMES : 0
     const steps = hold ? 0 : settled ? Math.min(most, 2 * Math.ceil(tested.cells / U / PLAY_FRAMES / 2)) : most
     const encoder = device.createCommandEncoder()
     if (steps) current.encode(encoder, steps)
     renderer.encode(encoder, camera, {
       show: Object.fromEntries(['streaks', 'vortices', 'pressure', 'slice'].map(k => [k, $(k).checked])),
-      sliceZ: num('sliceZ'), raySteps: quality.raySteps, pose: placed, cells: steps * U, road: $('ground').checked,
+      sliceZ: num('sliceZ'), raySteps: quality.raySteps, pose: placed, cells: steps * U || drift, solved: steps > 0, road: $('ground').checked,
     })
     const t = performance.now()
     device.queue.submit([encoder.finish()])
     const force = steps ? current.readForce() : null
     force?.catch(() => {}) // handled where it is awaited below, but it can fail before that
     await device.queue.onSubmittedWorkDone()
+    if (drift && !paused) {
+      say(`Average is steady over ${sums.marks.length} tunnel lengths of air. Solver resting.`)
+      $('rate').textContent = 'Resting'
+    }
     if (!steps) return
     const ms = Math.max(performance.now() - t, 0.5)
     lastMs = ms

@@ -309,8 +309,9 @@ export class Renderer {
   }
 
   // show: { streaks, vortices, pressure, slice }. cells: distance the wind travelled this frame.
+  // solved: the air changed since the last frame.
   // pose: { matrix: model space to grid, center, radius, cells: model length, seed }, all in grid units.
-  encode(encoder, camera, { show, sliceZ, raySteps, pose, cells, road }) {
+  encode(encoder, camera, { show, sliceZ, raySteps, pose, cells, solved, road }) {
     this.resize()
     if (road) this.rolled = (this.rolled + cells) % (this.sim.dims[1] / 2) // the floor pattern repeats at this distance
     const vp = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse)
@@ -333,7 +334,7 @@ export class Renderer {
       pass.draw(vertices, instances)
     }
 
-    if (cells) this.stale = true
+    if (solved) this.stale = true
     const compute = encoder.beginComputePass()
     if (show.streaks) {
       use(compute, this.advect)

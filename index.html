@@ -74,6 +74,8 @@
   <label>Simulation <select id="grid"></select></label>
   <label>Rendering <select id="render"><option>Low</option><option selected>Medium</option><option>High</option></select></label>
 
+  <label class="check" title="Stops the solver when drag and lift have stopped changing, to spare the graphics card. Smoke keeps moving through the last air. Changing the model or wind starts it again."><input type="checkbox" id="rest"> Rest once the average is steady</label>
+
   <h2>Show</h2>
   <label class="check"><input type="checkbox" id="streaks" checked> Smoke streaks</label>
   <label class="check"><input type="checkbox" id="vortices" checked> Vortices</label>

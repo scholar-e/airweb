@@ -6,7 +6,7 @@ A 3D wind tunnel that runs entirely in the browser on WebGPU. Drop in a GLB, OBJ
 
     python3 -m http.server 8000     # any static server works; there is no build step
     # open http://localhost:8000, or /validate.html to test the solver on your graphics card
-    bun test                        # model-to-grid conversion
+    bun test                        # model-to-grid conversion and averaging
 
 Needs a browser with WebGPU and, on first load, access to jsdelivr for three.js (file loaders and camera only).
 A single-file `.gltf` works; one with separate `.bin` files does not, so export GLB.
@@ -20,6 +20,7 @@ A single-file `.gltf` works; one with separate `.bin` files does not, so export 
 | `voxelize.worker.js` | Runs that off the page's thread |
 | `sim.js` | The flow solver (WGSL compute) |
 | `render.js` | Lit model with surface pressure and shadows, floor, smoke streaks, slice, ray-marched vortices |
+| `average.js` | Decides when drag and lift have stopped changing |
 | `main.js` | Interface, frame loop, force averaging |
 
 **Solver.** Lattice Boltzmann, D3Q19: each cell only talks to its neighbours, which suits a GPU. Third-order recursive
@@ -41,6 +42,9 @@ ray needs one lookup per step instead of seven.
 taking the newest angle, and the air keeps flowing and adapts instead of starting over. Averaging does start over. The
 sample car's air follows within a few hundredths of a second, a 359,000-triangle car's in 0.4 s (Standard) to 0.7 s (Ultra).
 While the view or the model turns, the solver gets 8 ms per frame instead of up to 30, so settling slows for that moment.
+
+**Resting.** With "Rest once the average is steady" ticked, the solver stops when the running drag and lift have moved
+by less than 1 % over three tunnel lengths of air. Smoke keeps drifting through that last, frozen air; vortices stand still.
 
 **Walls.** Treating the voxel staircase as the surface gave the Ahmed car body about four times its real drag. Each wall
 cell therefore knows its true distance and normal, and slips at the speed the wall law asks for. Near sharp edges and
