@@ -210,7 +210,7 @@ function report([x, y]) {
   say(passes < 0 ? `Flow settling, ${Math.round(100 * settling)} %` : `Averaged over ${passes.toFixed(1)} tunnel lengths of air`)
 }
 
-let busy = false
+let busy = false, lastDrawn = 0
 async function frame() {
   if (failed) return
   requestAnimationFrame(frame)
@@ -224,6 +224,10 @@ async function frame() {
     canvas.height = Math.min(limit, Math.max(1, Math.round(canvas.clientHeight * ratio)))
     camera.aspect = canvas.width / canvas.height
     camera.updateProjectionMatrix()
+    // The view glides to a stop in about 0.2 s. Damping is per update, so it has to follow the frame rate.
+    const drawn = performance.now()
+    controls.dampingFactor = 1 - Math.exp((lastDrawn - drawn) / 50)
+    lastDrawn = drawn
     controls.update()
     camera.updateMatrixWorld()
 

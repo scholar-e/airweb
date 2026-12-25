@@ -10,6 +10,8 @@ struct View { vp: mat4x4f, inv: mat4x4f, model: mat4x4f, light: mat4x4f, eye: ve
 const SUN = vec3f(-.3522, .8805, .3170);
 const BACK = vec3f(.055, .067, .082);
 fn sample(p: vec3f) -> vec4f { return textureSampleLevel(flow, smp, p / view.dims.xyz, 0); }
+const END = .78; // smoke and vortices are drawn up to this share of the tunnel, fading out on the way
+fn trail(p: vec3f) -> f32 { return 1 - smoothstep(END - .2, END, p.x / view.dims.x); }
 fn ramp(t: f32, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
   let s = clamp(t, 0, 1) * 3;
   return mix(mix(mix(a, b, clamp(s, 0, 1)), c, clamp(s - 1, 0, 1)), d, clamp(s - 2, 0, 1));
@@ -99,7 +101,7 @@ struct Particle { pos: vec4f, vel: vec4f }
   // As wide as a real filament, but never under 1.5 pixels: thinner ones fade instead of breaking up.
   let real = view.dims.w * .0028 / c.w; let least = 1.5 / view.seedHi.w;
   c = vec4f(c.xy + vec2f(-dir.y / aspect, dir.x) * side * max(real, least) * c.w, c.zw);
-  let alpha = end * .45 * d.pos.w * clamp(real / least, .35, 1);
+  let alpha = end * .45 * d.pos.w * trail(d.pos.xyz) * clamp(real / least, .35, 1);
   return Out(c, d.pos.xyz, vec3f(side, 0, 0), vec4f(speedColor(length(d.vel.xyz)), alpha));
 }
 @fragment fn dustF(i: Out) -> @location(0) vec4f { // shaded as a round thread
@@ -125,12 +127,12 @@ fn hash(v: vec3u) -> vec3f { // pcg3d
   d.pos = vec4f(d.pos.xyz + mid * dt, min(1, d.pos.w + .05));
   d.vel = vec4f(mid, d.vel.w + 1);
   let fresh = d.vel.w <= 1; // buffers start zeroed
-  let out = any(d.pos.xyz < vec3f(1)) || any(d.pos.xyz > view.dims.xyz - 1);
+  let out = any(d.pos.xyz < vec3f(1)) || any(d.pos.xyz > view.dims.xyz * vec3f(END, 1, 1) - 1);
   if (fresh || out || (dt > 0 && dot(mid, mid) < 1e-4)) {
     let r = hash(vec3u(id.x, bitcast<u32>(d.pos.x + d.pos.y), u32(d.vel.w)));
     // Released from a rake of fixed nozzles, so streaks line up into smoke filaments.
     let nozzle = (floor(r.yz * 16) + .5) / 16;
-    let x = 1.5 + r.x * select(dt, view.dims.x - 3, fresh); // spread over the frame, or releases bunch up
+    let x = 1.5 + r.x * select(dt, view.dims.x * END - 3, fresh); // spread over the frame, or releases bunch up
     d.pos = vec4f(x, mix(view.seedLo.yz, view.seedHi.yz, nozzle), 0);
     d.vel = vec4f(1, 0, 0, 1);
   }
@@ -170,7 +172,7 @@ fn vortex(p: vec3f) -> vec2f { return textureSampleLevel(detail, smp, p / view.d
   let end = unproject(vec3f(ndc, textureLoad(depth, vec2i(px.xy), 0)));
   let eye = view.eye.xyz;
   let dir = normalize(end - eye);
-  let a = (vec3f(2) - eye) / dir; let b = (view.dims.xyz - 2 - eye) / dir;
+  let a = (vec3f(2) - eye) / dir; let b = (view.dims.xyz * vec3f(END, 1, 1) - 2 - eye) / dir;
   let lo = min(a, b); let hi = max(a, b);
   let t0 = max(max(lo.x, max(lo.y, lo.z)), 0);
   let t1 = min(min(hi.x, min(hi.y, hi.z)), distance(end, eye));
@@ -182,7 +184,7 @@ fn vortex(p: vec3f) -> vec2f { return textureSampleLevel(detail, smp, p / view.d
     let p = eye + dir * t;
     let s = vortex(p);
     if (s.x > 8) {
-      let alpha = 1 - exp(-smoothstep(8, 90, s.x) * dt * 20 / view.dims.w);
+      let alpha = 1 - exp(-smoothstep(8, 90, s.x) * trail(p) * dt * 20 / view.dims.w);
       let out = -vec3f(vortex(p + vec3f(1,0,0)).x - vortex(p - vec3f(1,0,0)).x,
                        vortex(p + vec3f(0,1,0)).x - vortex(p - vec3f(0,1,0)).x,
                        vortex(p + vec3f(0,0,1)).x - vortex(p - vec3f(0,0,1)).x);

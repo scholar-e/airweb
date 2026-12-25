@@ -44,7 +44,8 @@ While the view or the model turns, the solver gets 8 ms per frame instead of up 
 
 **Walls.** Treating the voxel staircase as the surface gave the Ahmed car body about four times its real drag. Each wall
 cell therefore knows its true distance and normal, and slips at the speed the wall law asks for. Near sharp edges and
-corners there is no slip, because that is where air separates. The small amount of air this adds or removes is measured
+corners there is no slip, because that is where air separates. Slip also fades out above 1.7 times the wind speed:
+in tight pockets of detailed models it fed itself and drove jets of 6 times the wind. The small amount of air this adds or removes is measured
 and spread back over the surface.
 
 **Any mesh.** Overlapping parts, inner surfaces, flipped normals and zero-thickness sheets are handled. Openings larger

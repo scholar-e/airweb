@@ -160,6 +160,10 @@ fn compose(d: vec2f, x: vec2f, y: vec2f, z: vec2f, s: Stress, k: vec2f) -> Pops 
     let laminar = nu * ut / dist;
     let stress = select(laminar, turbulent, laminar * dist * dist > vec2f(139.5 * nu * nu));
     let slip = select(vec2f(0), clamp(ONE - stress * dist / ((nu + 0.41 * sqrt(stress) * dist) * ut), vec2f(0), ONE), stress > laminar);
+    // In a tight pocket slip feeds itself and drove jets of 6 times the wind. Air passing a body rarely exceeds twice the
+    // wind, so fade slip out from 1.7 to 2.2 times. (Limiting total pressure instead reacts to sound waves and adds noise.)
+    let speed2 = (x * x + y * y + z * z) * ${1 / U ** 2};
+    let grip = clamp((5.0 - speed2) / 2.0, vec2f(0), ONE);
     let stuck = vec2<bool>(w0.y >= 0x1000000u, w1.y >= 0x1000000u);
     var F = vec3f(0);
     var taken = 0.0;
@@ -168,7 +172,7 @@ fn compose(d: vec2f, x: vec2f, y: vec2f, z: vec2f, s: Stress, k: vec2f) -> Pops 
       const dot = v => add(c.map((e, a) => signed(e, v[a])))
       return `{ let hit = vec2f((links >> vec2u(${2 * k + (sg < 0)}u)) & vec2u(1u));
       let share = clamp(ONE + 0.5 * (${dot(['nx', 'ny', 'nz'])}) / dist, -ONE, ONE);
-      let along = select(mix(slip, ONE, share), vec2f(0), stuck) * (${dot(['tx', 'ty', 'tz'])});
+      let along = select(mix(slip, ONE, share), vec2f(0), stuck) * grip * (${dot(['tx', 'ty', 'tz'])});
       if (MEASURE) { F += vec3f(${c.join(', ')}) * dot(hit, o.${out}[${k}] + q.${back}[${k}]); }
       let change = hit * (rho * along - wall_.bleed) * ${k < 3 ? '6.0 / 18.0' : '6.0 / 36.0'};
       o.${out}[${k}] -= change; taken += dot(change, ONE); }`
